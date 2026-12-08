@@ -10,8 +10,15 @@ cd /d "%PROJECT_DIR%"
 if errorlevel 1 goto nofolder
 if not exist "src\main.py" goto nofolder
 
-where python >nul 2>&1
-if errorlevel 1 goto nopython
+rem Find Python: try the py launcher first, then python. The --version check also skips the Microsoft Store stub.
+set "PY="
+py -3 --version >nul 2>&1
+if not errorlevel 1 set "PY=py -3"
+if defined PY goto pyfound
+python --version >nul 2>&1
+if not errorlevel 1 set "PY=python"
+if not defined PY goto nopython
+:pyfound
 
 rem --- API keys ---
 if exist ".env" goto envok
@@ -25,7 +32,7 @@ rem --- first-run setup ---
 if exist "venv\Scripts\activate.bat" goto venvok
 echo First run: creating the virtual environment and installing packages.
 echo This downloads several GB and can take a while. Please wait...
-python -m venv venv
+%PY% -m venv venv
 if errorlevel 1 goto failed
 call "venv\Scripts\activate.bat"
 python -m pip install -r requirements.txt
@@ -52,7 +59,7 @@ echo Edit PROJECT_DIR at the top of this file to point at it.
 goto end
 
 :nopython
-echo Python was not found. Install Python 3.10 or newer from python.org and tick Add Python to PATH.
+echo Python was not found. Tried the py launcher and python. Install Python 3.10 or newer from python.org and tick Add Python to PATH.
 goto end
 
 :failed
