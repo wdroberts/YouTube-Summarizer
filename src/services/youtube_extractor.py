@@ -46,6 +46,8 @@ class YouTubeExtractor:
         if info.get("is_live"):
             raise ValidationFailure("Live streams are not supported")
         duration = int(info.get("duration") or 0)
+        if duration <= 0:
+            raise ValidationFailure("Could not determine video duration")
         if duration > self.max_duration:
             raise ValidationFailure(
                 f"Video duration {duration}s exceeds the {self.max_duration}s limit"
@@ -80,7 +82,7 @@ class YouTubeExtractor:
         return ExternalServiceError(f"Download failed: {exc}")
 
     def _fetch_info(self, url: str) -> Dict[str, Any]:
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
@@ -96,6 +98,7 @@ class YouTubeExtractor:
             ],
             "quiet": True,
             "no_warnings": True,
+            "noplaylist": True,
         }
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
