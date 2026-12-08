@@ -2,6 +2,9 @@
 setlocal
 title YouTube Summarizer
 
+rem Make sure the standard Windows folders are on PATH, even if this PC's PATH is damaged.
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%PATH%"
+
 rem Folder where the project is. Falls back to the folder this file is in.
 set "PROJECT_DIR=D:\Documents\Software_Projects\YouTube Summarizer"
 if not exist "%PROJECT_DIR%\src\main.py" set "PROJECT_DIR=%~dp0"
@@ -17,6 +20,9 @@ if not errorlevel 1 set "PY=py -3"
 if defined PY goto pyfound
 python --version >nul 2>&1
 if not errorlevel 1 set "PY=python"
+if defined PY goto pyfound
+rem Not on PATH: look in the usual install folders.
+for /d %%D in ("%LocalAppData%\Programs\Python\Python3*" "%ProgramFiles%\Python3*" "%ProgramFiles(x86)%\Python3*") do if exist "%%~D\python.exe" set PY="%%~D\python.exe"
 if not defined PY goto nopython
 :pyfound
 %PY% --version
@@ -66,7 +72,7 @@ echo Edit PROJECT_DIR at the top of this file to point at it.
 goto end
 
 :nopython
-echo ERROR: Python was not found. Tried the py launcher and python.
+echo ERROR: Python was not found. Tried the py launcher, python, and the usual install folders.
 echo Install Python 3.10 or newer from python.org and tick Add Python to PATH.
 goto end
 
