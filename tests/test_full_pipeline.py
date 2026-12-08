@@ -99,3 +99,37 @@ async def test_link_failure_returns_results_without_links(pipe, monkeypatch):
 async def test_concurrent_pipelines(pipe):
     res = await asyncio.gather(*(pipe.process(PipelineRequest(youtube_url=URL)) for _ in range(3)))
     assert len(res) == 3
+
+
+async def test_timestamps_formatted_and_summary_uses_plain_text(pipe, monkeypatch):
+    seen = {}
+
+    async def transcribe(path, ts=False):
+        return {"transcript": "plain text", "segments": [
+            {"start": 0, "end": 5, "text": "hello"}, {"start": 3725, "end": 3730, "text": "later"}]}
+
+    async def summarize(text, n):
+        seen["text"] = text
+        return "summary"
+
+    monkeypatch.setattr(pipe.transcriber, "transcribe", transcribe)
+    monkeypatch.setattr(pipe.summarizer, "summarize", summarize)
+    r = await pipe.process(PipelineRequest(youtube_url=URL, include_timestamps=True))
+    assert r.transcript == "[00:00] hello\n[1:02:05] later"
+    assert seen["text"] == "plain text"
+
+
+async def test_same_video_runs_are_serialized(pipe, monkeypatch):
+    active, peak = 0, 0
+
+    async def summarize(text, n):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        return "summary"
+
+    monkeypatch.setattr(pipe.summarizer, "summarize", summarize)
+    await asyncio.gather(*(pipe.process(PipelineRequest(youtube_url=URL)) for _ in range(3)))
+    assert peak == 1

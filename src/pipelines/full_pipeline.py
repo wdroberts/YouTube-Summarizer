@@ -1,7 +1,9 @@
 """Async orchestration of extract -> transcribe -> summarize -> research -> cleanup."""
 
+import asyncio
 import logging
 import time
+from collections import defaultdict
 from typing import Dict
 
 from src.config import Config
@@ -11,6 +13,7 @@ from src.services.research_linker import ResearchLinker
 from src.services.summarizer import ContentSummarizer
 from src.services.transcriber import AudioTranscriber
 from src.services.youtube_extractor import YouTubeExtractor
+from src.utils.validators import extract_video_id
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +26,24 @@ class YouTubeIntelligencePipeline:
         self.summarizer = ContentSummarizer(config.openai_api_key, config.openai_model)
         self.linker = ResearchLinker(config.search_api_key, config.search_provider)
         self.cleanup = CleanupService(config.storage_path, config.max_file_age_hours)
+        self._video_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    @staticmethod
+    def _format_timestamps(segments: list) -> str:
+        def stamp(sec: float) -> str:
+            m, s = divmod(int(sec), 60)
+            h, m = divmod(m, 60)
+            return f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+        return "\n".join(f"[{stamp(seg['start'])}] {seg['text']}" for seg in segments)
 
     async def process(self, request: PipelineRequest) -> PipelineResponse:
+        # Same video => same temp file paths, so concurrent runs for it must not overlap.
+        key = extract_video_id(request.youtube_url) or request.youtube_url
+        async with self._video_locks[key]:
+            return await self._process(request)
+
+    async def _process(self, request: PipelineRequest) -> PipelineResponse:
         start = time.perf_counter()
         video_id = None
         try:
@@ -38,6 +57,9 @@ class YouTubeIntelligencePipeline:
                 extraction["audio_path"], request.include_timestamps
             )
             transcript = transcription["transcript"]
+            shown_transcript = transcript
+            if request.include_timestamps and transcription.get("segments"):
+                shown_transcript = self._format_timestamps(transcription["segments"])
             logger.info("[%s] transcribed in %.1fs", video_id, time.perf_counter() - t)
 
             t = time.perf_counter()
@@ -57,7 +79,7 @@ class YouTubeIntelligencePipeline:
                 video_id=video_id,
                 title=extraction["title"],
                 duration_seconds=extraction["duration_seconds"],
-                transcript=transcript,
+                transcript=shown_transcript,
                 summary=summary,
                 research_urls=links,
                 processing_time_seconds=elapsed,

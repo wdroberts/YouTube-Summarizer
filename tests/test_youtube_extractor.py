@@ -80,10 +80,41 @@ def test_translate_private(ex):
 
 
 async def test_concurrent_extractions_do_not_block(ex, monkeypatch):
-    monkeypatch.setattr(ex, "_fetch_info", lambda u: (time.sleep(0.2), {"title": "T", "duration": 10})[1])
+    monkeypatch.setattr(ex, "_fetch_info", lambda u: (time.sleep(0.4), {"title": "T", "duration": 10})[1])
     monkeypatch.setattr(ex, "_download", fake_download(ex))
     urls = [f"https://youtu.be/{c * 11}" for c in "abc"]
     start = time.perf_counter()
     res = await asyncio.gather(*(ex.extract_audio(u) for u in urls))
     assert len(res) == 3
-    assert time.perf_counter() - start < 0.55  # threads overlap; sequential would be ≥0.6
+    assert time.perf_counter() - start < 0.9  # threads overlap; sequential would be ≥1.2
+
+
+async def test_missing_duration_rejected(ex, monkeypatch):
+    monkeypatch.setattr(ex, "_fetch_info", lambda u: {"title": "T"})
+    with pytest.raises(ValidationFailure, match="duration"):
+        await ex.extract_audio(URL)
+
+
+def test_playlist_expansion_disabled(ex, monkeypatch):
+    seen = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            seen.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            return {}
+
+        def download(self, urls):
+            pass
+
+    monkeypatch.setattr("src.services.youtube_extractor.yt_dlp.YoutubeDL", FakeYDL)
+    ex._fetch_info(URL)
+    ex._download(URL, "dQw4w9WgXcQ")
+    assert len(seen) == 2 and all(o["noplaylist"] is True for o in seen)

@@ -4,7 +4,6 @@ from fastapi.testclient import TestClient
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-import src.main as main
 from src.middleware import setup_rate_limiting
 import src.middleware as mw
 
