@@ -58,10 +58,8 @@ def test_unlimited_route(small_app):
 
 
 def test_process_endpoint_limit_comes_from_config(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
     from src.config import get_config
-    get_config.cache_clear()
+
     monkeypatch.setenv("RATE_LIMIT_PER_HOUR", "3")
     get_config.cache_clear()
     assert mw.process_limit() == "3/hour"
-    get_config.cache_clear()

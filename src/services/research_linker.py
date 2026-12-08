@@ -34,9 +34,6 @@ PUBLISHERS = (
 NEWS = ("reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "npr.org", "nytimes.com", "theguardian.com")
 
 
-_COUNTRY_SLD = re.compile(r"\.(?:edu|gov)\.[a-z]{2}$")  # e.g. .edu.au, .gov.uk
-
-
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower().removeprefix("www.")
 
@@ -46,10 +43,11 @@ def _matches(host: str, domains) -> bool:
 
 
 def source_type(host: str) -> Optional[str]:
-    if _COUNTRY_SLD.search(host) and host.split(".")[-2] == "edu" or host.endswith(".edu"):
-        return ".edu"
-    if _COUNTRY_SLD.search(host) and host.split(".")[-2] == "gov" or host.endswith(".gov"):
-        return ".gov"
+    parts = host.split(".")
+    for tld in ("edu", "gov"):
+        # .edu / .gov, or a country-code form such as .edu.au / .gov.uk
+        if parts[-1] == tld or (len(parts) > 2 and parts[-2] == tld and len(parts[-1]) == 2):
+            return "." + tld
     if _matches(host, PUBLISHERS):
         return "publication"
     if host.endswith(".org"):
@@ -94,7 +92,7 @@ class ResearchLinker:
 
     @staticmethod
     def extract_concepts(text: str, limit: int = 8) -> List[str]:
-        words = [w for w in re.findall(r"[A-Za-z][A-Za-z\-']{2,}", text)]
+        words = re.findall(r"[A-Za-z][A-Za-z\-']{2,}", text)
         lowered = [w.lower() for w in words]
         unigrams = Counter(w for w in lowered if w not in STOPWORDS)
         bigrams: Counter = Counter()
@@ -115,7 +113,6 @@ class ResearchLinker:
         ]
 
     def rank(self, results: List[Dict[str, str]], concepts: List[str], limit: int) -> List[ResearchLink]:
-        scored: List[ResearchLink] = []
         seen_hosts: set = set()
         seen_titles: List[set] = []
         terms = {t for c in concepts for t in c.split()}
@@ -131,6 +128,7 @@ class ResearchLinker:
             score = round(min(1.0, 0.55 * AUTHORITY[stype] + 0.45 * min(1.0, overlap * 2)), 3)
             candidates.append((score, url, host, stype, r.get("title") or url))
 
+        scored: List[ResearchLink] = []
         for score, url, host, stype, title in sorted(candidates, key=lambda c: c[0], reverse=True):
             tokens = set(re.findall(r"\w+", title.lower()))
             if host in seen_hosts or any(self._jaccard(tokens, t) > 0.8 for t in seen_titles):

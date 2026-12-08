@@ -81,13 +81,16 @@ class YouTubeExtractor:
             return ValidationFailure(f"Video is private or unavailable: {exc}")
         return ExternalServiceError(f"Download failed: {exc}")
 
-    def _fetch_info(self, url: str) -> Dict[str, Any]:
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+    def _run_ydl(self, opts: Dict[str, Any], fn):
+        base = {"quiet": True, "no_warnings": True, "noplaylist": True}
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
+            with yt_dlp.YoutubeDL({**base, **opts}) as ydl:
+                return fn(ydl)
         except (DownloadError, ExtractorError) as exc:
             raise self._translate(exc) from exc
+
+    def _fetch_info(self, url: str) -> Dict[str, Any]:
+        return self._run_ydl({"skip_download": True}, lambda ydl: ydl.extract_info(url, download=False))
 
     def _download(self, url: str, video_id: str) -> None:
         opts = {
@@ -96,12 +99,5 @@ class YouTubeExtractor:
             "postprocessors": [
                 {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}
             ],
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
         }
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
-        except (DownloadError, ExtractorError) as exc:
-            raise self._translate(exc) from exc
+        self._run_ydl(opts, lambda ydl: ydl.download([url]))

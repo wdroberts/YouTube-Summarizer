@@ -33,6 +33,7 @@ class ContentSummarizer:
         self.model = model
         self.chunk_words = chunk_words  # keeps each request inside the model's context window
         self.retry_delay = retry_delay
+        self._slots = asyncio.Semaphore(3)  # caps concurrent API calls, avoiding 429 retry churn
 
     async def summarize(self, transcript: str, max_words: int = 500) -> str:
         words = transcript.split()
@@ -73,6 +74,10 @@ class ContentSummarizer:
         )
 
     async def _complete(self, prompt: str) -> str:
+        async with self._slots:
+            return await self._complete_unbounded(prompt)
+
+    async def _complete_unbounded(self, prompt: str) -> str:
         async def call() -> str:
             try:
                 resp = await self.client.chat.completions.create(

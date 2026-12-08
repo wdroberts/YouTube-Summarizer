@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
+import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import aiofiles.os
 
@@ -54,33 +55,35 @@ class CleanupService:
         }
 
     async def _cleanup_dir(self, directory: Path, cutoff: float) -> int:
-        deleted = 0
-        for path in await asyncio.to_thread(self._list_files, directory):
-            try:
-                mtime = (await aiofiles.os.stat(path)).st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff and await self._delete_file(path):
-                deleted += 1
-        return deleted
+        old = [p for p, st in await self._scan(directory) if st.st_mtime < cutoff]
+        results = await asyncio.gather(*(self._delete_file(p) for p in old))
+        return sum(results)
 
     async def _dir_stats(self, directory: Path):
-        count, size = 0, 0
-        for path in await asyncio.to_thread(self._list_files, directory):
-            try:
-                size += (await aiofiles.os.stat(path)).st_size
-                count += 1
-            except OSError:
-                continue
-        return count, size
+        files = await self._scan(directory)
+        return len(files), sum(st.st_size for _, st in files)
 
     @staticmethod
-    def _list_files(directory: Path) -> List[Path]:
-        try:
-            return [p for p in directory.iterdir() if p.is_file() and p.name != ".gitkeep"]
-        except OSError as exc:
-            logger.warning("Cannot list %s: %s", directory, exc)
-            return []
+    async def _scan(directory: Path) -> List[Tuple[Path, os.stat_result]]:
+        """List regular files with their stat info in one worker-thread hop."""
+
+        def scan() -> List[Tuple[Path, os.stat_result]]:
+            found = []
+            try:
+                with os.scandir(directory) as it:
+                    for entry in it:
+                        if entry.name == ".gitkeep":
+                            continue
+                        try:
+                            if entry.is_file():
+                                found.append((Path(entry.path), entry.stat()))
+                        except OSError:
+                            continue
+            except OSError as exc:
+                logger.warning("Cannot list %s: %s", directory, exc)
+            return found
+
+        return await asyncio.to_thread(scan)
 
     @staticmethod
     async def _delete_file(path: Path) -> bool:

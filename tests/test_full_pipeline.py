@@ -89,7 +89,7 @@ async def test_extraction_failure_propagates(pipe, monkeypatch):
 
 async def test_link_failure_returns_results_without_links(pipe, monkeypatch):
     async def boom(s, n):
-        raise RuntimeError("search down")
+        raise ExternalServiceError("search down")
 
     monkeypatch.setattr(pipe.linker, "generate_links", boom)
     r = await pipe.process(PipelineRequest(youtube_url=URL))
@@ -133,3 +133,8 @@ async def test_same_video_runs_are_serialized(pipe, monkeypatch):
     monkeypatch.setattr(pipe.summarizer, "summarize", summarize)
     await asyncio.gather(*(pipe.process(PipelineRequest(youtube_url=URL)) for _ in range(3)))
     assert peak == 1
+
+
+async def test_video_locks_are_pruned(pipe):
+    await pipe.process(PipelineRequest(youtube_url=URL))
+    assert pipe._video_locks == {}

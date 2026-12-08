@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 
 import aiofiles
 
-from src.utils.error_handlers import ExternalServiceError, ValidationFailure
+from src.utils.error_handlers import ExternalServiceError, ValidationFailure, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -45,16 +45,14 @@ class AudioTranscriber:
         model = await self._ensure_model()
         options = {"language": language} if language else {}
 
-        result = None
-        for attempt in (1, 2):
-            try:
-                async with self._run_lock:
-                    result = await asyncio.to_thread(model.transcribe, str(path), **options)
-                break
-            except Exception as exc:
-                if attempt == 2:
-                    raise ExternalServiceError(f"Transcription failed: {exc}") from exc
-                logger.warning("Transcription attempt 1 failed (%s); retrying once", exc)
+        async def run() -> dict:
+            async with self._run_lock:
+                return await asyncio.to_thread(model.transcribe, str(path), **options)
+
+        try:
+            result = await retry_async(run, attempts=2, base_delay=0)
+        except Exception as exc:
+            raise ExternalServiceError(f"Transcription failed: {exc}") from exc
 
         text = result["text"].strip()
         transcript_path = self.transcript_dir / f"{path.stem}.txt"

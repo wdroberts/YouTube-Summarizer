@@ -27,17 +27,15 @@ class FakePipeline:
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    get_config.cache_clear()
+def client():
     main.limiter.reset()
-    c = TestClient(main.app)
+    c = TestClient(main.app, raise_server_exceptions=False)
     yield c
-    get_config.cache_clear()
+    main.app.dependency_overrides.clear()
 
 
 def use(monkeypatch, exc=None):
-    monkeypatch.setattr(main, "get_pipeline", lambda: FakePipeline(exc))
+    main.app.dependency_overrides[main.get_pipeline] = lambda: FakePipeline(exc)
 
 
 BODY = {"youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
