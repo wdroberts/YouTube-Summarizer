@@ -26,6 +26,10 @@ class AudioTranscriber:
         # A Whisper model instance is not safe to call from several threads at once.
         self._run_lock = asyncio.Lock()
 
+    async def warm_up(self) -> None:
+        """Load the model ahead of the first request."""
+        await self._ensure_model()
+
     async def _ensure_model(self) -> Any:
         async with self._load_lock:
             if self._model is None:

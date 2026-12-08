@@ -44,13 +44,26 @@ async def _periodic_cleanup(interval: int) -> None:
             logger.exception("Scheduled cleanup failed")
 
 
+async def _warm_up(pipeline: YouTubeIntelligencePipeline) -> None:
+    try:
+        await pipeline.transcriber.warm_up()
+        logger.info("Whisper model loaded")
+    except Exception:
+        logger.exception("Whisper warm-up failed; it will be retried on the first request")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(_periodic_cleanup(get_config().cleanup_interval_seconds))
+    config = get_config()
+    tasks = [asyncio.create_task(_periodic_cleanup(config.cleanup_interval_seconds))]
+    if config.warm_up_model:
+        tasks.append(asyncio.create_task(_warm_up(get_pipeline())))
     yield
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(

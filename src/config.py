@@ -15,6 +15,7 @@ class Config(BaseSettings):
     search_provider: Literal["serpapi", "bing", "google", "none"] = "serpapi"
 
     whisper_model: str = "base"
+    warm_up_model: bool = True  # load Whisper at startup instead of on the first request
     max_video_duration_seconds: int = 7200
     storage_path: str = "./data"
 
