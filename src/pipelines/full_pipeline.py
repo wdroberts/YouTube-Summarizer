@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import time
-from collections import defaultdict
-from typing import Dict
+from contextlib import asynccontextmanager
+from typing import Dict, List
 
 from src.config import Config
 from src.models.schemas import PipelineRequest, PipelineResponse, ResearchLink
@@ -13,6 +13,7 @@ from src.services.research_linker import ResearchLinker
 from src.services.summarizer import ContentSummarizer
 from src.services.transcriber import AudioTranscriber
 from src.services.youtube_extractor import YouTubeExtractor
+from src.utils.error_handlers import ExternalServiceError
 from src.utils.validators import extract_video_id
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,20 @@ class YouTubeIntelligencePipeline:
         self.summarizer = ContentSummarizer(config.openai_api_key, config.openai_model)
         self.linker = ResearchLinker(config.search_api_key, config.search_provider)
         self.cleanup = CleanupService(config.storage_path, config.max_file_age_hours)
-        self._video_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._video_locks: Dict[str, list] = {}  # video id -> [lock, holders+waiters]
+
+    @asynccontextmanager
+    async def _video_lock(self, key: str):
+        """Per-video lock that is dropped once nobody holds or awaits it."""
+        entry = self._video_locks.setdefault(key, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                del self._video_locks[key]
 
     @staticmethod
     def _format_timestamps(segments: list) -> str:
@@ -40,7 +54,7 @@ class YouTubeIntelligencePipeline:
     async def process(self, request: PipelineRequest) -> PipelineResponse:
         # Same video => same temp file paths, so concurrent runs for it must not overlap.
         key = extract_video_id(request.youtube_url) or request.youtube_url
-        async with self._video_locks[key]:
+        async with self._video_lock(key):
             return await self._process(request)
 
     async def _process(self, request: PipelineRequest) -> PipelineResponse:
@@ -57,9 +71,8 @@ class YouTubeIntelligencePipeline:
                 extraction["audio_path"], request.include_timestamps
             )
             transcript = transcription["transcript"]
-            shown_transcript = transcript
-            if request.include_timestamps and transcription.get("segments"):
-                shown_transcript = self._format_timestamps(transcription["segments"])
+            segments = transcription.get("segments")  # only present when timestamps were requested
+            shown_transcript = self._format_timestamps(segments) if segments else transcript
             logger.info("[%s] transcribed in %.1fs", video_id, time.perf_counter() - t)
 
             t = time.perf_counter()
@@ -92,10 +105,10 @@ class YouTubeIntelligencePipeline:
                 logger.info("[%s] keeping temp files for debugging", video_id)
             raise
 
-    async def _links(self, summary: str, n: int) -> list[ResearchLink]:
+    async def _links(self, summary: str, n: int) -> List[ResearchLink]:
         try:
             return await self.linker.generate_links(summary, n)
-        except Exception as exc:  # link failure must not fail the whole run
+        except ExternalServiceError as exc:  # a search outage must not fail the whole run
             logger.warning("Research link generation failed: %s", exc)
             return []
 

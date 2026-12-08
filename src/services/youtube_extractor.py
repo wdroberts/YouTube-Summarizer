@@ -6,23 +6,13 @@ from pathlib import Path
 from typing import Any, Dict
 
 import yt_dlp
+from yt_dlp.networking.exceptions import network_exceptions
 from yt_dlp.utils import DownloadError, ExtractorError
 
 from src.utils.error_handlers import ExternalServiceError, ValidationFailure, retry_async
 from src.utils.validators import extract_video_id
 
 logger = logging.getLogger(__name__)
-
-_PERMANENT_MARKERS = (
-    "private video",
-    "video unavailable",
-    "this video is unavailable",
-    "has been removed",
-    "members-only",
-    "sign in to confirm your age",
-    "copyright",
-    "not available",
-)
 
 
 class YouTubeExtractor:
@@ -35,14 +25,32 @@ class YouTubeExtractor:
     async def extract_audio(self, youtube_url: str) -> Dict[str, Any]:
         """Download audio as data/audio/{video_id}.mp3 and return metadata.
 
-        Duration is checked from metadata *before* any bytes are downloaded.
-        Raises ValidationFailure for bad/private/too-long videos.
+        The video is resolved once; duration/live checks run on that metadata before any
+        bytes are downloaded. Raises ValidationFailure for bad/private/too-long videos.
         """
         video_id = extract_video_id(youtube_url)
         if not video_id:
             raise ValidationFailure(f"Invalid YouTube URL: {youtube_url}")
 
-        info = await self._with_retry(lambda: asyncio.to_thread(self._fetch_info, youtube_url))
+        info = await retry_async(
+            lambda: asyncio.to_thread(self._extract, youtube_url, video_id),
+            attempts=3,
+            base_delay=self.retry_delay,
+            retry_on=(ExternalServiceError,),
+            no_retry_on=(ValidationFailure,),
+        )
+
+        audio_path = self.audio_dir / f"{video_id}.mp3"
+        if not audio_path.exists():
+            raise ExternalServiceError(f"Audio file was not created: {audio_path}")
+        return {
+            "audio_path": str(audio_path),
+            "video_id": video_id,
+            "title": info.get("title") or "Unknown Title",
+            "duration_seconds": int(info["duration"]),
+        }
+
+    def _check(self, info: Dict[str, Any]) -> None:
         if info.get("is_live"):
             raise ValidationFailure("Live streams are not supported")
         duration = int(info.get("duration") or 0)
@@ -53,55 +61,40 @@ class YouTubeExtractor:
                 f"Video duration {duration}s exceeds the {self.max_duration}s limit"
             )
 
-        await self._with_retry(lambda: asyncio.to_thread(self._download, youtube_url, video_id))
-
-        audio_path = self.audio_dir / f"{video_id}.mp3"
-        if not audio_path.exists():
-            raise ExternalServiceError(f"Audio file was not created: {audio_path}")
-        return {
-            "audio_path": str(audio_path),
-            "video_id": video_id,
-            "title": info.get("title") or "Unknown Title",
-            "duration_seconds": duration,
-        }
-
-    async def _with_retry(self, fn):
-        return await retry_async(
-            fn,
-            attempts=3,
-            base_delay=self.retry_delay,
-            retry_on=(ExternalServiceError,),
-            no_retry_on=(ValidationFailure,),
-        )
-
-    @staticmethod
-    def _translate(exc: Exception) -> Exception:
-        msg = str(exc).lower()
-        if any(m in msg for m in _PERMANENT_MARKERS):
-            return ValidationFailure(f"Video is private or unavailable: {exc}")
-        return ExternalServiceError(f"Download failed: {exc}")
-
-    def _fetch_info(self, url: str) -> Dict[str, Any]:
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
-        except (DownloadError, ExtractorError) as exc:
-            raise self._translate(exc) from exc
-
-    def _download(self, url: str, video_id: str) -> None:
+    def _extract(self, url: str, video_id: str) -> Dict[str, Any]:
+        """Resolve once, validate, then download using the already-resolved metadata."""
         opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
             "format": "bestaudio/best",
             "outtmpl": str(self.audio_dir / f"{video_id}.%(ext)s"),
             "postprocessors": [
                 {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}
             ],
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
         }
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
+                info = ydl.extract_info(url, download=False)
+                self._check(info)
+                ydl.process_ie_result(info, download=True)
+                return info
         except (DownloadError, ExtractorError) as exc:
             raise self._translate(exc) from exc
+
+    @staticmethod
+    def _translate(exc: Exception) -> Exception:
+        """Map yt-dlp errors to ours using its typed signals, not message text.
+
+        yt-dlp marks both "video unavailable" and network failures as `expected`, so a
+        network cause is checked first; those are worth retrying, the rest are not.
+        """
+        inner = exc
+        if isinstance(exc, DownloadError) and exc.exc_info and exc.exc_info[1] is not None:
+            inner = exc.exc_info[1]
+        cause = (getattr(inner, "exc_info", None) or (None, None, None))[1]
+        if isinstance(inner, network_exceptions) or isinstance(cause, network_exceptions):
+            return ExternalServiceError(f"Network failure while contacting YouTube: {exc}")
+        if isinstance(inner, ExtractorError) and inner.expected:
+            return ValidationFailure(f"Video is private or unavailable: {inner.orig_msg}")
+        return ExternalServiceError(f"Download failed: {exc}")

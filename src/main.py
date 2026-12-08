@@ -6,7 +6,8 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 
 from src.config import get_config
 from src.middleware import cleanup_limit, limiter, process_limit, setup_rate_limiting
@@ -43,13 +44,26 @@ async def _periodic_cleanup(interval: int) -> None:
             logger.exception("Scheduled cleanup failed")
 
 
+async def _warm_up(pipeline: YouTubeIntelligencePipeline) -> None:
+    try:
+        await pipeline.transcriber.warm_up()
+        logger.info("Whisper model loaded")
+    except Exception:
+        logger.exception("Whisper warm-up failed; it will be retried on the first request")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(_periodic_cleanup(get_config().cleanup_interval_seconds))
+    config = get_config()
+    tasks = [asyncio.create_task(_periodic_cleanup(config.cleanup_interval_seconds))]
+    if config.warm_up_model:
+        tasks.append(asyncio.create_task(_warm_up(get_pipeline())))
     yield
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(
@@ -72,41 +86,52 @@ async def health_check():
     return HealthCheckResponse(status="healthy", service="youtube-intelligence-pipeline")
 
 
+@app.exception_handler(ValidationFailure)
+async def _validation_failure(request: Request, exc: ValidationFailure):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(ConfigurationError)
+async def _configuration_error(request: Request, exc: ConfigurationError):
+    logger.error("Configuration error: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "Service is misconfigured"})
+
+
+@app.exception_handler(ExternalServiceError)
+async def _external_error(request: Request, exc: ExternalServiceError):
+    logger.error("Upstream error: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "An upstream service failed; try again later"})
+
+
+@app.exception_handler(Exception)
+async def _unexpected_error(request: Request, exc: Exception):
+    logger.error("Unhandled error", exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal processing error"})
+
+
 @app.post("/api/v1/process", response_model=PipelineResponse)
 @limiter.limit(process_limit)
-async def process_video(request: Request, response: Response, body: PipelineRequest):
+async def process_video(
+    request: Request,
+    response: Response,
+    body: PipelineRequest,
+    pipeline: YouTubeIntelligencePipeline = Depends(get_pipeline),
+):
     """Run the full pipeline. Rate limited per IP (RATE_LIMIT_PER_HOUR)."""
-    try:
-        return await get_pipeline().process(body)
-    except ValidationFailure as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except ConfigurationError as exc:
-        logger.error("Configuration error: %s", exc)
-        raise HTTPException(status_code=503, detail="Service is misconfigured")
-    except ExternalServiceError as exc:
-        logger.error("Upstream error: %s", exc)
-        raise HTTPException(status_code=503, detail="An upstream service failed; try again later")
-    except Exception:
-        logger.exception("Pipeline error")
-        raise HTTPException(status_code=500, detail="Internal processing error")
+    return await pipeline.process(body)
 
 
 @app.post("/api/v1/cleanup", response_model=CleanupResponse)
 @limiter.limit(cleanup_limit)
-async def trigger_cleanup(request: Request, response: Response):
+async def trigger_cleanup(
+    request: Request,
+    response: Response,
+    pipeline: YouTubeIntelligencePipeline = Depends(get_pipeline),
+):
     """Delete temp files older than MAX_FILE_AGE_HOURS."""
-    try:
-        r = await get_pipeline().cleanup_old_files()
-    except Exception:
-        logger.exception("Cleanup error")
-        raise HTTPException(status_code=500, detail="Cleanup failed")
-    return CleanupResponse(status="success", **r)
+    return CleanupResponse(status="success", **await pipeline.cleanup_old_files())
 
 
 @app.get("/api/v1/stats", response_model=StorageStats)
-async def get_storage_stats():
-    try:
-        return StorageStats(**await get_pipeline().get_storage_stats())
-    except Exception:
-        logger.exception("Stats error")
-        raise HTTPException(status_code=500, detail="Failed to get stats")
+async def get_storage_stats(pipeline: YouTubeIntelligencePipeline = Depends(get_pipeline)):
+    return StorageStats(**await pipeline.get_storage_stats())

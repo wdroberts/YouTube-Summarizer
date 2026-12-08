@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
@@ -27,17 +28,15 @@ class FakePipeline:
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    get_config.cache_clear()
+def client():
     main.limiter.reset()
-    c = TestClient(main.app)
+    c = TestClient(main.app, raise_server_exceptions=False)
     yield c
-    get_config.cache_clear()
+    main.app.dependency_overrides.clear()
 
 
 def use(monkeypatch, exc=None):
-    monkeypatch.setattr(main, "get_pipeline", lambda: FakePipeline(exc))
+    main.app.dependency_overrides[main.get_pipeline] = lambda: FakePipeline(exc)
 
 
 BODY = {"youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
@@ -78,3 +77,42 @@ def test_cleanup_and_stats(client, monkeypatch):
     use(monkeypatch)
     assert client.post("/api/v1/cleanup").json()["audio_files_deleted"] == 2
     assert client.get("/api/v1/stats").json()["total_size_mb"] == 0.5
+
+
+async def test_lifespan_warms_model_and_shuts_down_cleanly(monkeypatch):
+    warmed = []
+
+    class P:
+        class transcriber:
+            @staticmethod
+            async def warm_up():
+                warmed.append(1)
+
+    monkeypatch.setattr(main, "get_pipeline", lambda: P())
+    async with main.lifespan(main.app):
+        await asyncio.sleep(0.05)
+    assert warmed == [1]
+
+
+async def test_lifespan_survives_warm_up_failure(monkeypatch):
+    class P:
+        class transcriber:
+            @staticmethod
+            async def warm_up():
+                raise RuntimeError("no whisper installed")
+
+    monkeypatch.setattr(main, "get_pipeline", lambda: P())
+    async with main.lifespan(main.app):
+        await asyncio.sleep(0.05)
+
+
+async def test_lifespan_skips_warm_up_when_disabled(monkeypatch):
+    monkeypatch.setenv("WARM_UP_MODEL", "false")
+    get_config.cache_clear()
+
+    def boom():
+        raise AssertionError("pipeline should not be built at startup")
+
+    monkeypatch.setattr(main, "get_pipeline", boom)
+    async with main.lifespan(main.app):
+        pass

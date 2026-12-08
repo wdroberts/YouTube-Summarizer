@@ -1,6 +1,7 @@
 """Application configuration."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,14 +12,12 @@ class Config(BaseSettings):
     openai_api_key: str
     openai_model: str = "gpt-4"
     search_api_key: str = ""
-    search_provider: str = "serpapi"  # serpapi | bing | google | none
+    search_provider: Literal["serpapi", "bing", "google", "none"] = "serpapi"
 
     whisper_model: str = "base"
+    warm_up_model: bool = True  # load Whisper at startup instead of on the first request
     max_video_duration_seconds: int = 7200
     storage_path: str = "./data"
-
-    default_summary_words: int = 500
-    default_research_links: int = 5
 
     rate_limit_per_hour: int = 10
     rate_limit_cleanup_per_hour: int = 5

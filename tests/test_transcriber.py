@@ -72,3 +72,16 @@ async def test_concurrent(tmp_path, audio):
 def test_bad_model(tmp_path):
     with pytest.raises(ValueError):
         AudioTranscriber("huge", str(tmp_path))
+
+
+async def test_warm_up_loads_model_once(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    loads = []
+    fake = SimpleNamespace(load_model=lambda name: loads.append(name) or FakeModel())
+    monkeypatch.setitem(sys.modules, "whisper", fake)
+    t = AudioTranscriber("base", str(tmp_path))
+    await t.warm_up()
+    await t.warm_up()
+    assert loads == ["base"] and t._model is not None

@@ -1,16 +1,10 @@
 """Pydantic request/response models."""
 
-import re
-from typing import List, Optional
+from typing import List
 
 from pydantic import BaseModel, Field, field_validator
 
-_YOUTUBE_RE = re.compile(
-    r"^(?:https?://)?(?:www\.|m\.)?"
-    r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/)|youtu\.be/)"
-    r"[A-Za-z0-9_-]{11}(?:[&?#/].*)?$"
-)
-
+from src.utils.validators import extract_video_id
 
 class PipelineRequest(BaseModel):
     youtube_url: str = Field(..., description="YouTube video URL")
@@ -23,7 +17,7 @@ class PipelineRequest(BaseModel):
     @classmethod
     def validate_youtube_url(cls, v: str) -> str:
         v = v.strip()
-        if not _YOUTUBE_RE.match(v):
+        if not extract_video_id(v):
             raise ValueError("Invalid YouTube URL")
         return v
 
@@ -61,8 +55,3 @@ class StorageStats(BaseModel):
 class HealthCheckResponse(BaseModel):
     status: str
     service: str
-
-
-class ErrorDetail(BaseModel):
-    detail: str
-    error: Optional[str] = None
